@@ -73,7 +73,7 @@ def _say(message: str, **_) -> None:
     logger.info(message)
 
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 CATEGORY = "Qwen21 MLX"
 QUANTS = ["auto", "4", "8"]
 SCHEDULERS = ["linear", "viggle_turbo"]
@@ -317,93 +317,6 @@ def _pil_to_image(image: Image.Image) -> tuple[torch.Tensor, torch.Tensor]:
         torch.from_numpy(rgb)[None, ...],
         torch.from_numpy(alpha)[None, ...],
     )
-
-
-def _pil_to_tensor(image: Image.Image) -> torch.Tensor:
-    arr = np.asarray(image.convert("RGB")).astype(np.float32) / 255.0
-    return torch.from_numpy(arr)[None, ...]
-
-
-VIDEO_MAX_FRAMES = 10
-VIDEO_MAX_DURATION = 10.0
-
-
-def video_options() -> list[str]:
-    """Video files in ComfyUI's input directory (same filtering as LoadVideo)."""
-    if folder_paths is None:
-        return [""]
-    try:
-        input_dir = folder_paths.get_input_directory()
-        files = [f for f in os.listdir(input_dir) if os.path.isfile(os.path.join(input_dir, f))]
-        files = folder_paths.filter_files_content_types(files, ["video"])
-    except Exception:
-        files = []
-    return sorted(files) or [""]
-
-
-def _parse_timestamps(raw: str, duration: float) -> list[float]:
-    out: list[float] = []
-    for token in str(raw or "").replace(";", ",").replace("\n", ",").split(","):
-        token = token.strip()
-        if not token:
-            continue
-        try:
-            t = float(token)
-        except ValueError:
-            continue
-        t = max(0.0, min(float(duration), t))
-        if t not in out:
-            out.append(t)
-    return out[:VIDEO_MAX_FRAMES]
-
-
-def _auto_timestamps(duration: float) -> list[float]:
-    n = VIDEO_MAX_FRAMES
-    step = float(duration) / n
-    return [round(step * (i + 0.5), 3) for i in range(n)]
-
-
-def _decode_frames(path: Path, targets: list[float], max_size: int) -> dict[float, Image.Image]:
-    """Decode once from just before the first target and keep the frame nearest each time."""
-    import av
-
-    with av.open(str(path)) as container:
-        if not container.streams.video:
-            raise Qwen21RunError(f"{path.name} 里没有视频流。")
-        stream = container.streams.video[0]
-        time_base = float(stream.time_base or 0.0) or 1.0 / 30.0
-        first = max(0.0, min(targets) - 0.75)
-        try:
-            container.seek(int(first * 1_000_000), backward=True)
-        except Exception:
-            pass
-
-        best: dict[float, tuple[object, float]] = {t: (None, 1e9) for t in targets}
-        last_target = max(targets)
-        for frame in container.decode(stream):
-            if frame.pts is None:
-                continue
-            t = float(frame.pts * time_base)
-            for target in targets:
-                delta = abs(t - target)
-                if delta < best[target][1]:
-                    best[target] = (frame, delta)
-            if t > last_target + 1.5:
-                break
-
-    images: dict[float, Image.Image] = {}
-    for target, (frame, _) in best.items():
-        if frame is None:
-            continue
-        image = frame.to_image().convert("RGB")
-        if max_size and max(image.size) > max_size:
-            scale = max_size / max(image.size)
-            image = image.resize(
-                (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
-                Image.Resampling.LANCZOS,
-            )
-        images[target] = image
-    return images
 
 
 def _temp_dir() -> Path:
@@ -1146,98 +1059,6 @@ class Qwen21MlxLoraStack:
         return (cfg,)
 
 
-class Qwen21MlxVideoFrames:
-    """Pick up to 10 frames from a 10 s video window and feed them as IMAGE references."""
-
-    @classmethod
-    def INPUT_TYPES(cls) -> dict[str, Any]:
-        return {
-            "required": {
-                "video": (
-                    video_options(),
-                    {
-                        "tooltip": "放在 ComfyUI input 目录的视频；节点内可直接预览、上传并抓帧",
-                    },
-                ),
-                "start_time": (
-                    "FLOAT",
-                    {"default": 0.0, "min": 0.0, "max": 36000.0, "step": 0.1, "tooltip": "10 秒选取窗口的起点（秒）"},
-                ),
-                "duration": (
-                    "FLOAT",
-                    {"default": 10.0, "min": 1.0, "max": 10.0, "step": 0.1, "tooltip": "窗口长度，最多 10 秒"},
-                ),
-                "timestamps": (
-                    "STRING",
-                    {
-                        "default": "",
-                        "multiline": False,
-                        "tooltip": "窗口内的相对时间点（秒，逗号分隔，最多 10 个）；在节点预览里抓帧会自动写入",
-                    },
-                ),
-            },
-            "optional": {
-                "max_size": (
-                    "INT",
-                    {"default": 1280, "min": 0, "max": 4096, "step": 64, "tooltip": "输出帧长边像素上限；0=保持原尺寸"},
-                ),
-            },
-        }
-
-    RETURN_TYPES = tuple(["IMAGE"] * VIDEO_MAX_FRAMES)
-    RETURN_NAMES = tuple(f"frame_{i}" for i in range(1, VIDEO_MAX_FRAMES + 1))
-    FUNCTION = "extract"
-    CATEGORY = CATEGORY
-
-    def extract(
-        self,
-        video: str,
-        start_time: float = 0.0,
-        duration: float = 10.0,
-        timestamps: str = "",
-        max_size: int = 1280,
-    ):
-        if folder_paths is None:
-            raise Qwen21RunError("该节点只能在 ComfyUI 里运行。")
-        name = _as_str(video, "", "video").strip()
-        if not name:
-            raise Qwen21RunError("没有选择视频：把视频放进 ComfyUI 的 input 目录，或点节点上的上传按钮。")
-        path = Path(folder_paths.get_annotated_filepath(name))
-        if not path.is_file():
-            raise Qwen21RunError(f"视频不存在：{path}")
-
-        start = max(0.0, float(start_time))
-        window = max(1.0, min(VIDEO_MAX_DURATION, float(duration)))
-        max_size = _as_int(max_size, 1280, 0, 4096, "max_size")
-
-        offsets = _parse_timestamps(timestamps, window)
-        if not offsets:
-            offsets = _auto_timestamps(window)
-            _say(
-                f"[qwen21-mlx] 视频帧节点没有指定时间点，已在 {start:.1f}s~{start + window:.1f}s "
-                f"内均匀取 {len(offsets)} 帧"
-            )
-        targets = [round(start + offset, 3) for offset in offsets]
-
-        _say(
-            f"[qwen21-mlx] 视频取帧: {path.name} | 窗口 {start:.2f}s~{start + window:.2f}s | "
-            f"{len(offsets)} 帧 ({', '.join(f'{t:.2f}s' for t in targets)})"
-        )
-        images = _decode_frames(path, targets, max_size)
-
-        missing = [t for t in targets if t not in images]
-        if missing:
-            _say(f"[qwen21-mlx] 警告：有 {len(missing)} 个时间点没有解出画面（超出视频时长或解码失败）")
-
-        black = Image.new("RGB", (64, 64), (0, 0, 0))
-        tensors = []
-        for target in targets:
-            tensors.append(_pil_to_tensor(images.get(target, black)))
-        while len(tensors) < VIDEO_MAX_FRAMES:
-            tensors.append(_pil_to_tensor(black))
-        return tuple(tensors)
-
-
 class Qwen21MlxFreeMemory:
     """Stop the resident MLX worker(s) and release unified memory."""
 
@@ -1271,7 +1092,6 @@ NODE_CLASS_MAPPINGS = {
     "Qwen21MlxLoraLoader": Qwen21MlxLoraLoader,
     "Qwen21MlxLoraStack": Qwen21MlxLoraStack,
     "Qwen21MlxEasyCache": Qwen21MlxEasyCache,
-    "Qwen21MlxVideoFrames": Qwen21MlxVideoFrames,
     "Qwen21MlxFreeMemory": Qwen21MlxFreeMemory,
 }
 
@@ -1282,7 +1102,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "Qwen21MlxLoraLoader": "Qwen-Image-2.1 MLX LoRA 加载器",
     "Qwen21MlxLoraStack": "Qwen-Image-2.1 MLX LoRA Stack",
     "Qwen21MlxEasyCache": "Qwen-Image-2.1 MLX EasyCache",
-    "Qwen21MlxVideoFrames": "Qwen-Image-2.1 MLX 视频取帧参考",
     "Qwen21MlxFreeMemory": "Qwen-Image-2.1 MLX 释放内存",
 }
 
