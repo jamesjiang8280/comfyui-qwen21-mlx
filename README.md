@@ -27,6 +27,7 @@ ComfyUI 自带的 Qwen 节点跑 PyTorch/MPS；这里把扩散计算交给 MLX�
 | **Qwen-Image-2.1 MLX LoRA 加载器** | 单个 LoRA：选 `models/loras` 下的 `.safetensors`，调强度/开关/是否烘焙 |
 | **Qwen-Image-2.1 MLX LoRA Stack** | 一个节点叠 4 个 LoRA（空槽=`none`），可串联多个 Stack 节点继续叠 |
 | **Qwen-Image-2.1 MLX EasyCache** | 配置进/配置出，打开 mflux 的跳步缓存；接在加载器与文生图/编辑之间 |
+| **Qwen-Image-2.1 MLX 视频取帧参考** | 载入视频、预览并截取 10 秒窗口内最多 10 帧，输出 `frame_1`~`frame_10` 供编辑节点当参考图 |
 | **Qwen-Image-2.1 MLX 释放内存** | 停止常驻 worker，交还统一内存（换模型/跑别的负载前用） |
 
 ## 安装
@@ -94,6 +95,47 @@ user/default/workflows/Qwen Image 2.1 文生、图像编辑一体化.json
 - 编辑：参考图接 `image_1`，多图接 `image_2`~`image_10`；`width/height=0` 表示按参考图比例自动。
 - 局部修改：MASK 接 `mask`（白=重绘，黑=保留）。本权重不支持 `auto_mask`。
 - `strength=1.0` 完全按指令重画；`0.6~0.8` 保留更多原图，同时跳过前段高噪声步数（更快）。
+
+### 三视图角色设定（玩法1+2）
+
+```
+user/default/workflows/Qwen Image 2.1 三视图角色设定（玩法1+2）.json
+```
+
+一条工作流里两条独立分支，共用加载器 / LoRA / EasyCache：
+
+- **玩法1**：`image_1` 人物参考图 + `image_2` 三视图姿势卡；
+- **玩法2**：再加 `image_3` 服饰参考图，服装只取款式、颜色、材质与搭配。
+
+默认参考图放在 `~/ComfyUI-Shared/input/`：
+
+| 文件 | 用途 |
+| --- | --- |
+| `qwen21_person_ref_sample.png` | 人物身份示例（换成你的照片） |
+| `qwen21_pose_card_3view.png` | 无脸灰模三视图姿势卡（可换文章里的标准卡） |
+| `qwen21_clothing_ref_sample.png` | 深蓝风衣平铺示例（玩法2 用） |
+
+提示词已按「图1 只取身份、图2 只取姿势与版式、图3 只取服装」写死；只跑一条分支时，
+选中另一条编辑节点按 Ctrl+M 静音。默认输出 1216×832；想要更清晰可改 1344×896 / 1536×1024（更吃内存）。8 步 turbo 质量不够时关掉 LoRA、步数改 30~40。
+
+### 视频取帧参考（视频 → 参考图）
+
+节点：**Qwen-Image-2.1 MLX 视频取帧参考**（`Qwen21MlxVideoFrames`）
+
+```
+视频文件 ──▶ [视频取帧] ──frame_1..frame_10──▶ Qwen-Image-2.1 MLX 图像编辑
+```
+
+- 节点内置视频预览（播放/暂停/拖动）、时间轴与 10 秒高亮窗口；
+- `start_time` 选窗口起点，`duration` 是窗口长度（最多 10 秒）；
+- 拖到想用的画面，点 **＋ 抓取当前帧**，时间点写进 `timestamps`（相对窗口起点，最多 10 个）；
+- 时间轴上的圆点可点击定位，**Shift+点击**删除；**清空**一键重置；
+- 每帧对应一个输出 `frame_1` ~ `frame_10`，直接连到编辑节点的 `image_1` ~ `image_10`；
+- `max_size` 控制输出帧的长边像素（默认 1280，0=原尺寸）。
+
+参考图按抓取顺序输出；没抓满 10 个时，后面的输出是 64×64 黑图，不接就不会影响生成。
+视频必须放在 ComfyUI 的 `input` 目录（节点里有「上传视频」按钮），解码用 venv 自带的 PyAV，不需要系统 ffmpeg。
+这个节点带前端脚本，**升级/首次安装后要重启 ComfyUI** 才会出现预览界面。
 
 ## EasyCache（可选）
 
