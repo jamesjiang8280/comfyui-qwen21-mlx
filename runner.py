@@ -106,6 +106,7 @@ def find_python() -> str:
         str(NODE_DIR / ".venv" / "bin" / "python"),
         str(Path.home() / "mflux-venv" / "bin" / "python"),
         str(Path.home() / "ComfyUI-Shared" / "mflux-venv" / "bin" / "python"),
+        str(Path.home() / "Comfy" / "ComfyUI-Shared" / "mflux-venv" / "bin" / "python"),
         sys.executable,
     ]
 

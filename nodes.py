@@ -73,7 +73,7 @@ def _say(message: str, **_) -> None:
     logger.info(message)
 
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 CATEGORY = "Qwen21 MLX"
 QUANTS = ["auto", "4", "8"]
 SCHEDULERS = ["linear", "viggle_turbo"]
@@ -191,11 +191,37 @@ def _snap32(value: int, name: str) -> int:
     return snapped
 
 
-def mlx_root() -> Path:
+def mlx_roots() -> list[Path]:
+    """Model roots for this ComfyUI install, in priority order.
+
+    ``QWEN21_MLX_MODELS_DIR`` overrides everything; otherwise scan
+    ``<ComfyUI>/models/MLX`` plus every ``MLX`` entry registered through
+    extra_model_paths (so a shared models directory also works).
+    """
     env = os.environ.get("QWEN21_MLX_MODELS_DIR", "").strip()
     if env:
-        return Path(os.path.expanduser(env))
-    return Path.home() / "ComfyUI-Shared" / "models" / "MLX"
+        return [Path(os.path.expanduser(env))]
+
+    candidates: list[Path] = []
+    if folder_paths is not None:
+        try:
+            candidates.append(Path(folder_paths.models_dir) / "MLX")
+        except Exception:
+            pass
+        try:
+            if "MLX" in getattr(folder_paths, "folder_names_and_paths", {}):
+                candidates.extend(Path(p) for p in folder_paths.get_folder_paths("MLX"))
+        except Exception:
+            pass
+
+    roots: list[Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            roots.append(path)
+    return roots
 
 
 def _is_qwen21_snapshot(path: Path) -> bool:
@@ -233,44 +259,72 @@ def model_capability(path: Path) -> tuple[str, bool]:
     return ("edit" if has_visual and has_language else "txt2img"), has_lm_head
 
 
-def model_options() -> list[str]:
-    """Every local Qwen-Image-2.1 MLX/mflux snapshot, newest first by name."""
-    opts: list[str] = []
-    root = mlx_root()
-    if root.is_dir():
+def model_entries() -> list[tuple[str, Path]]:
+    """(name, path) for every Qwen-Image-2.1 snapshot in the scanned roots."""
+    entries: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for root in mlx_roots():
+        if not root.is_dir():
+            continue
         for d in sorted(root.iterdir(), key=lambda x: x.name.lower()):
-            if d.is_dir() and _is_qwen21_snapshot(d):
-                opts.append(str(d))
-    if not opts:
-        fallback = root / "JoyFusionAI__Qwen-Image-2.1-Edit-MLX-4bit"
-        opts.append(str(fallback))
-    return opts
+            if not d.is_dir() or not _is_qwen21_snapshot(d):
+                continue
+            name = d.name
+            if name in seen:
+                continue
+            seen.add(name)
+            entries.append((name, d))
+    return entries
+
+
+def model_options() -> list[str]:
+    """Model names relative to their MLX root (no absolute paths in the UI)."""
+    names = [name for name, _ in model_entries()]
+    return names or [""]
 
 
 def default_model_value() -> str:
-    opts = model_options()
-    if not opts:
+    entries = model_entries()
+    if not entries:
         return ""
-    def score(path: str) -> int:
-        name = Path(path).name.lower()
+
+    def score(entry: tuple[str, Path]) -> int:
+        name, path = entry
+        lower = name.lower()
         return (
-            (4 if "2.1" in name else 0)
-            + (2 if "edit" in name else 0)
-            + (2 if ("4bit" in name or "-q4" in name) else 0)
-            + (1 if model_capability(Path(path))[0] == "edit" else 0)
+            (4 if "2.1" in lower else 0)
+            + (2 if "edit" in lower else 0)
+            + (2 if ("4bit" in lower or "-q4" in lower) else 0)
+            + (1 if model_capability(path)[0] == "edit" else 0)
         )
-    return max(opts, key=score)
+
+    return max(entries, key=score)[0]
 
 
 def _resolve_model(cfg: dict[str, Any]) -> Path:
-    raw = (cfg.get("model_path_override") or "").strip() or cfg["model"]
-    path = Path(os.path.expanduser(str(raw)))
-    if not path.is_dir():
-        raise Qwen21RunError(
-            f"模型目录不存在：{path}\n"
-            "把 mflux/diffusers 格式的 Qwen-Image-2.1 快照放到 "
-            f"{mlx_root()} 下，或在上方 combo 里选择已有模型。"
-        )
+    raw = (cfg.get("model_path_override") or "").strip() or str(cfg.get("model") or "").strip()
+    if not raw:
+        raise Qwen21RunError("没有选择模型。")
+
+    path = Path(os.path.expanduser(raw))
+    if path.is_absolute():
+        if not path.is_dir():
+            raise Qwen21RunError(f"模型目录不存在：{path}")
+    else:
+        path = None
+        for root in mlx_roots():
+            candidate = root / raw
+            if candidate.is_dir():
+                path = candidate
+                break
+        if path is None:
+            roots = "\n".join(f"  - {r}" for r in mlx_roots()) or "  （没有找到 models/MLX）"
+            raise Qwen21RunError(
+                f"模型 {raw!r} 不在任何 MLX 目录里。已扫描：\n{roots}\n"
+                "把 mflux/diffusers 格式的快照放进 ComfyUI 的 models/MLX，"
+                "或在上方下拉里选择已有模型（也支持在 model_path_override 填绝对路径）。"
+            )
+
     if not _is_qwen21_snapshot(path):
         raise Qwen21RunError(
             f"{path} 不是 Qwen-Image-2.1 快照（缺 model_index.json / transformer/config.json）。"
@@ -355,7 +409,7 @@ def lora_options() -> list[str]:
         except Exception:
             names = []
     if not names:
-        root = Path.home() / "ComfyUI-Shared" / "models" / "loras"
+        root = Path(folder_paths.models_dir) / "loras" if folder_paths is not None else Path.home() / "loras"
         if root.is_dir():
             names = [str(p.relative_to(root)) for p in root.rglob("*") if p.suffix.lower() in LORA_EXTS]
     return sorted(names, key=str.lower) or [""]
@@ -374,7 +428,8 @@ def resolve_lora(name: str) -> Path:
             pass
     candidate = Path(os.path.expanduser(name))
     if not candidate.is_absolute():
-        candidate = Path.home() / "ComfyUI-Shared" / "models" / "loras" / name
+        base = Path(folder_paths.models_dir) / "loras" if folder_paths is not None else Path.home() / "loras"
+        candidate = base / name
     if not candidate.is_file():
         raise Qwen21RunError(f"LoRA 文件不存在：{candidate}")
     return candidate
@@ -394,7 +449,7 @@ class Qwen21MlxLoader:
                     model_options(),
                     {
                         "default": default_model_value(),
-                        "tooltip": "扫描 ~/ComfyUI-Shared/models/MLX 下的 Qwen-Image-2.1 mflux 快照",
+                        "tooltip": "扫描当前 ComfyUI 的 models/MLX（以及 extra_model_paths 里注册的 MLX 目录）",
                     },
                 ),
                 "quantization": (
@@ -449,7 +504,7 @@ class Qwen21MlxLoader:
         model = _as_str(model, "", "model").strip()
         override = _as_str(model_path_override, "", "model_path_override").strip()
         if not model and not override:
-            raise Qwen21RunError("没有可选模型：请把 Qwen-Image-2.1 的 MLX 快照放进 " + str(mlx_root()))
+            raise Qwen21RunError("没有可选模型：请把 Qwen-Image-2.1 的 MLX 快照放进 ComfyUI 的 models/MLX（或 extra_model_paths 的 MLX 目录）")
         if quantization not in QUANTS:
             _fix("quantization", f"{quantization!r} -> auto")
             quantization = "auto"
@@ -884,7 +939,7 @@ class Qwen21MlxLoraLoader:
                     lora_options(),
                     {
                         "default": next((n for n in lora_options() if "2.1" in n and ("turbo" in n or "light" in n)), ""),
-                        "tooltip": "~/ComfyUI-Shared/models/loras 下的 .safetensors；8 步 turbo LoRA 能把 40 步降到 8 步",
+                        "tooltip": "ComfyUI 的 loras 目录（含 extra_model_paths）下的 .safetensors；8 步 turbo LoRA 能把 40 步降到 8 步",
                     },
                 ),
                 "strength": ("FLOAT", {"default": 1.0, "min": -4.0, "max": 4.0, "step": 0.05}),

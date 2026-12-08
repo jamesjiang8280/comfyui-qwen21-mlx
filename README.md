@@ -21,7 +21,7 @@ ComfyUI 自带的 Qwen 节点跑 PyTorch/MPS；这里把扩散计算交给 MLX�
 
 | 节点 | 作用 |
 | --- | --- |
-| **Qwen-Image-2.1 MLX 模型加载器** | 扫描 `~/ComfyUI-Shared/models/MLX`，检测模型能力（是否含视觉塔），输出配置对象 |
+| **Qwen-Image-2.1 MLX 模型加载器** | 扫描当前 ComfyUI 的 `models/MLX`（及 extra_model_paths 的 MLX 目录），下拉显示相对名称，检测模型能力 |
 | **Qwen-Image-2.1 MLX 文生图** | prompt / 尺寸 / 步数 / seed → IMAGE，可选 step cache |
 | **Qwen-Image-2.1 MLX 图像编辑** | 1~10 张参考图 + 指令，可选 mask（auto_mask / 扩写 / 自检取决于权重是否有 lm_head），输出 IMAGE + alpha MASK |
 | **Qwen-Image-2.1 MLX LoRA 加载器** | 单个 LoRA：选 `models/loras` 下的 `.safetensors`，调强度/开关/是否烘焙 |
@@ -46,7 +46,7 @@ worker 需要独立的 mflux 环境（和 ComfyUI 的 python 分开，避免 `ml
 ~/mflux-venv/bin/python     # mflux 0.24.0 + mlx 0.32.4，已实测
 ```
 
-查找顺序：`QWEN21_MLX_PYTHON` → 本包 `.venv` → `~/mflux-venv` → `~/ComfyUI-Shared/mflux-venv`
+查找顺序：`QWEN21_MLX_PYTHON` → 本包 `.venv` → `~/mflux-venv` → `~/Comfy/ComfyUI-Shared/mflux-venv`
 → ComfyUI 自己的 python。想指定别的环境：
 
 ```bash
@@ -64,8 +64,12 @@ bash custom_nodes/comfyui-qwen21-mlx/scripts/setup_env.sh
 推荐（含 Qwen3-VL 视觉塔，可做指令编辑）：
 
 ```
-~/ComfyUI-Shared/models/MLX/JoyFusionAI__Qwen-Image-2.1-Edit-MLX-4bit   # 9.6GB, 4bit
+<ComfyUI>/models/MLX/JoyFusionAI__Qwen-Image-2.1-Edit-MLX-4bit   # 9.6GB, 4bit
 ```
+
+加载器会扫描 `ComfyUI/models/MLX`，以及 `extra_model_paths.yaml` 里注册的 `MLX` 目录
+（例如 `ComfyUI-Shared/models/MLX`）。下拉里只显示**相对名称**，不再把绝对路径写进工作流；
+旧工作流里保存的绝对路径仍然可用，也可以在 `model_path_override` 里手动填绝对路径。
 
 - 加载器会用 `text_encoder/model.safetensors.index.json` 里的键判断能力：
   同时有 `visual.*` 与 `language_model.*` 才是完整 **Edit** 包；
@@ -106,7 +110,7 @@ user/default/workflows/Qwen Image 2.1 三视图角色设定（玩法1+2）.json
 - **玩法1**：`image_1` 人物参考图 + `image_2` 三视图姿势卡；
 - **玩法2**：再加 `image_3` 服饰参考图，服装只取款式、颜色、材质与搭配。
 
-默认参考图放在 `~/ComfyUI-Shared/input/`：
+默认参考图放在 ComfyUI 的 `input` 目录：
 
 | 文件 | 用途 |
 | --- | --- |

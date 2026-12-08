@@ -30,7 +30,7 @@
         "Node name for S&R": "Qwen21MlxLoader"
       },
       "widgets_values": [
-        "/Users/jamesjiang/ComfyUI-Shared/models/MLX/JoyFusionAI__Qwen-Image-2.1-Edit-MLX-4bit",
+        "JoyFusionAI__Qwen-Image-2.1-Edit-MLX-4bit",
         "auto",
         true,
         false,
